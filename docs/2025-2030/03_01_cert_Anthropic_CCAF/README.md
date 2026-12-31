@@ -4,7 +4,7 @@ Anthropic-partner
 - https://anthropic-partners.skilljar.com/page/partner-certifications | Home
 - https://anthropic-partners.skilljar.com/page/claude-certified-architect-foundations-prep-courses | courses CCA
 - https://anthropic-partners.skilljar.com/page/claude-certification-exam-prep-courses | learning path
-
+- https://anthropic-partners.skilljar.com/path/claude-architect | earning path 20 | ⭐
 ---
 ## 1. Claude Certified Architect - Foundations
 ### Course
