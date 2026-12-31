@@ -23,20 +23,67 @@ const UI_OPTIONS = {
   },
 }
 
-function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
+function getAppTheme() {
+  if (typeof document === 'undefined') return 'light'
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+}
+
+function ExcalidrawThumbnail({ url: propUrl, descriptor: propDescriptor, label: propLabel, onOpen, drawings = [] }) {
+  const isMulti = Array.isArray(drawings) && drawings.length > 1
+  const [activeIdx, setActiveIdx] = React.useState(0)
+
+  const activeDrawing = isMulti ? (drawings[activeIdx] || drawings[0]) : null
+  const url = activeDrawing ? activeDrawing.url : propUrl
+  const descriptor = activeDrawing ? activeDrawing.descriptor : propDescriptor
+  const label = activeDrawing ? activeDrawing.label : propLabel
+
+  const title = label || descriptor?.title || (url ? decodeURIComponent(url.split('/').at(-1)) : 'Excalidraw Drawing')
+  const fileName = url ? decodeURIComponent(url.split('/').at(-1) || '') : ''
+
+  // Pre-fetch all drawing JSONs in the background for instant tab switching
+  React.useEffect(() => {
+    if (isMulti) {
+      drawings.forEach(d => {
+        if (d.url && !excalidrawCache.has(d.url)) {
+          fetchExcalidrawJson(d.url).catch(() => {})
+        }
+      })
+    }
+  }, [isMulti, drawings])
+
   const [sceneData, setSceneData] = React.useState(() => excalidrawCache.get(url) || null)
   const [loading, setLoading] = React.useState(() => !excalidrawCache.has(url))
   const [error, setError] = React.useState(false)
   const [excalidrawAPI, setExcalidrawAPI] = React.useState(null)
   const [zoomPercent, setZoomPercent] = React.useState(100)
+  const [theme, setTheme] = React.useState(() => getAppTheme())
 
-  const title = label || descriptor?.title || (url ? url.split('/').at(-1) : 'Excalidraw Drawing')
-  const fileName = url ? decodeURIComponent(url.split('/').at(-1) || '') : ''
+  // Sync theme automatically when the app theme (System / Light / Dark) changes
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return undefined
+    const observer = new MutationObserver(() => {
+      const nextTheme = getAppTheme()
+      setTheme(nextTheme)
+      if (excalidrawAPI) {
+        try {
+          excalidrawAPI.updateScene({
+            appState: { theme: nextTheme },
+            commitToHistory: false,
+          })
+        } catch {
+          // ignore
+        }
+      }
+    })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [excalidrawAPI])
 
   React.useEffect(() => {
     if (excalidrawCache.has(url)) {
       setSceneData(excalidrawCache.get(url))
       setLoading(false)
+      setError(false)
       return
     }
 
@@ -64,25 +111,12 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
 
   const safeScrollToContent = React.useCallback((targetElements, options = { fitToViewport: true, animate: false }) => {
     if (!excalidrawAPI) return
-    const elementsToFit = (targetElements && targetElements.length > 0)
-      ? targetElements
-      : (sceneData?.elements || []).filter(el => el && !el.isDeleted)
-
-    if (!elementsToFit || elementsToFit.length === 0) return
-
     try {
-      const currentZoom = excalidrawAPI.getAppState()?.zoom?.value
-      if (typeof currentZoom !== 'number' || isNaN(currentZoom) || currentZoom <= 0) {
-        excalidrawAPI.updateScene({
-          appState: { zoom: { value: 1 }, scrollX: 0, scrollY: 0 },
-          commitToHistory: false,
-        })
-      }
-      excalidrawAPI.scrollToContent(elementsToFit, options)
+      excalidrawAPI.scrollToContent(targetElements || undefined, options)
     } catch (err) {
       console.warn('[ExcalidrawThumbnail] safeScrollToContent error:', err)
     }
-  }, [excalidrawAPI, sceneData?.elements])
+  }, [excalidrawAPI])
 
   // Automatically fit drawing to viewport on initial load
   React.useEffect(() => {
@@ -92,9 +126,9 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
       const currentZoom = excalidrawAPI.getAppState()?.zoom?.value
       const safeZ = (typeof currentZoom === 'number' && !isNaN(currentZoom) && currentZoom > 0) ? currentZoom : 1
       setZoomPercent(Math.round(safeZ * 100))
-    }, 80)
+    }, 60)
     return () => clearTimeout(timer)
-  }, [excalidrawAPI, sceneData?.elements, safeScrollToContent])
+  }, [excalidrawAPI, sceneData, safeScrollToContent])
 
   // Track zoom level changes from wheel/trackpad/drag
   const handlePointerUpdate = React.useCallback(() => {
@@ -138,6 +172,24 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
     }, 150)
   }, [excalidrawAPI, safeScrollToContent])
 
+  const handleToggleTheme = React.useCallback((e) => {
+    e?.stopPropagation?.()
+    setTheme(prev => {
+      const next = prev === 'dark' ? 'light' : 'dark'
+      if (excalidrawAPI) {
+        try {
+          excalidrawAPI.updateScene({
+            appState: { theme: next },
+            commitToHistory: false,
+          })
+        } catch (err) {
+          console.warn('[ExcalidrawThumbnail] Theme toggle error:', err)
+        }
+      }
+      return next
+    })
+  }, [excalidrawAPI])
+
   const initialData = React.useMemo(() => {
     if (!sceneData) return null
     const validElements = Array.isArray(sceneData.elements)
@@ -149,18 +201,14 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
       appState: {
         viewModeEnabled: true,
         zenModeEnabled: false,
-        viewBackgroundColor: sceneData.appState?.viewBackgroundColor || '#ffffff',
-        zoom: { value: 1 },
-        scrollX: 0,
-        scrollY: 0,
+        theme: theme,
+        viewBackgroundColor: sceneData.appState?.viewBackgroundColor || (theme === 'dark' ? '#121212' : '#ffffff'),
         isLoading: false,
       },
       files: sceneData.files || {},
-      scrollToContent: false,
+      scrollToContent: true,
     }
-  }, [sceneData])
-
-  const elementCount = (sceneData?.elements || []).filter(el => !el.isDeleted).length
+  }, [sceneData, theme])
 
   if (error || (!loading && !sceneData)) {
     return (
@@ -178,19 +226,66 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
   }
 
   return (
-    <div className="notes-excalidraw-thumbnail-card" aria-label={`Excalidraw drawing: ${title}`}>
+    <div
+      className="notes-excalidraw-thumbnail-card"
+      data-canvas-theme={theme}
+      aria-label={`Excalidraw drawing: ${title}`}
+    >
       <div className="notes-excalidraw-thumbnail-header">
-        <div className="notes-excalidraw-thumbnail-title-group">
-          <span className="notes-excalidraw-logo-badge" aria-hidden="true">
-            <svg viewBox="0 0 48 48">
-              <rect x="3" y="12" width="32" height="23" rx="4" fill="currentColor" opacity="0.15"/>
-              <rect x="3" y="12" width="32" height="23" rx="4" stroke="currentColor" strokeWidth="2.5" fill="none"/>
-              <path d="M8 28l5-10 5 6 5-8 5 12" stroke="currentColor" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
-              <path d="M36 4l8 8-12 12-5 1 1-5z" fill="currentColor"/>
-            </svg>
-          </span>
-          <strong className="notes-excalidraw-thumbnail-title" title={title}>{title}</strong>
-        </div>
+        {isMulti ? (
+          <div className="notes-excalidraw-tabs-bar" role="tablist" aria-label="Excalidraw drawings">
+            <span className="notes-excalidraw-logo-badge" aria-hidden="true">
+              <svg viewBox="0 0 48 48">
+                <rect x="3" y="12" width="32" height="23" rx="4" fill="currentColor" opacity="0.15"/>
+                <rect x="3" y="12" width="32" height="23" rx="4" stroke="currentColor" strokeWidth="2.5" fill="none"/>
+                <path d="M8 28l5-10 5 6 5-8 5 12" stroke="currentColor" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+                <path d="M36 4l8 8-12 12-5 1 1-5z" fill="currentColor"/>
+              </svg>
+            </span>
+            <div className="notes-excalidraw-nav-group" role="group" aria-label="Drawing navigation">
+              <button
+                type="button"
+                className="notes-excalidraw-nav-btn"
+                disabled={activeIdx === 0}
+                onClick={() => setActiveIdx(prev => Math.max(0, prev - 1))}
+                title="Previous drawing"
+                aria-label="Previous drawing"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m15 18-6-6 6-6"/>
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="notes-excalidraw-nav-btn"
+                disabled={activeIdx === drawings.length - 1}
+                onClick={() => setActiveIdx(prev => Math.min(drawings.length - 1, prev + 1))}
+                title="Next drawing"
+                aria-label="Next drawing"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m9 18 6-6-6-6"/>
+                </svg>
+              </button>
+            </div>
+            <div className="notes-excalidraw-current-tab" title={title}>
+              <span className="notes-excalidraw-tab-num">{activeIdx + 1}/{drawings.length}</span>
+              <strong className="notes-excalidraw-thumbnail-title">{title}</strong>
+            </div>
+          </div>
+        ) : (
+          <div className="notes-excalidraw-thumbnail-title-group">
+            <span className="notes-excalidraw-logo-badge" aria-hidden="true">
+              <svg viewBox="0 0 48 48">
+                <rect x="3" y="12" width="32" height="23" rx="4" fill="currentColor" opacity="0.15"/>
+                <rect x="3" y="12" width="32" height="23" rx="4" stroke="currentColor" strokeWidth="2.5" fill="none"/>
+                <path d="M8 28l5-10 5 6 5-8 5 12" stroke="currentColor" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+                <path d="M36 4l8 8-12 12-5 1 1-5z" fill="currentColor"/>
+              </svg>
+            </span>
+            <strong className="notes-excalidraw-thumbnail-title" title={title}>{title}</strong>
+          </div>
+        )}
 
         <div className="notes-excalidraw-thumbnail-meta">
           <div className="notes-excalidraw-zoom-toolbar" role="toolbar" aria-label="Drawing zoom controls">
@@ -232,6 +327,33 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
             </button>
           </div>
 
+          {/* Quick Theme Toggle on Thumbnail */}
+          <button
+            type="button"
+            className={`notes-excalidraw-theme-toggle-btn ${theme === 'dark' ? 'is-dark' : 'is-light'}`}
+            onClick={handleToggleTheme}
+            title={theme === 'dark' ? 'Switch drawing to Light theme (Shift+Alt+D)' : 'Switch drawing to Dark theme (Shift+Alt+D)'}
+            aria-label={theme === 'dark' ? 'Switch drawing to Light theme' : 'Switch drawing to Dark theme'}
+          >
+            {theme === 'dark' ? (
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="5"/>
+                <line x1="12" y1="1" x2="12" y2="3"/>
+                <line x1="12" y1="21" x2="12" y2="23"/>
+                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+                <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+                <line x1="1" y1="12" x2="3" y2="12"/>
+                <line x1="21" y1="12" x2="23" y2="12"/>
+                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+                <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+            )}
+          </button>
+
           <button
             type="button"
             className="notes-excalidraw-expand-icon-btn"
@@ -246,7 +368,7 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
         </div>
       </div>
 
-      <div className="notes-excalidraw-thumbnail-stage">
+      <div className="notes-excalidraw-thumbnail-stage" data-canvas-theme={theme} key={`${url}-${theme}`}>
         {loading || !initialData ? (
           <div className="notes-excalidraw-thumbnail-loading">
             <span className="spinner" />
@@ -259,6 +381,7 @@ function ExcalidrawThumbnail({ url, descriptor, label, onOpen }) {
               onPointerUpdate={handlePointerUpdate}
               viewModeEnabled
               zenModeEnabled
+              theme={theme}
               UIOptions={UI_OPTIONS}
               initialData={initialData}
             />
